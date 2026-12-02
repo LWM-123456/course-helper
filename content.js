@@ -233,6 +233,48 @@
   var CATALOG_SCOPE = '[role="tree"],[role="listbox"],.el-tree,.ant-tree,.catalog,.catalog-list,.chapter-list,.course-catalog';
   var MOOC_ROW = '.draggablebox .panelList > .node';
   var IS_MOOC = location.hostname === 'ai.icve.com.cn';
+  var ZIP_FILE = /\.zip(?:$|[\s\p{P}])/iu;
+  var SKIPPED_TYPE = /^(?:zip|application\/(?:zip|x-zip(?:-compressed)?)|exam|quiz|test|assessment|考试|测验|测试)$/i;
+  var ASSESSMENT_ROUTE = /(?:^|\/)(?:exam|exams|quiz|quizzes|assessment|assessments|test)(?:$|\/)/i;
+  var ASSESSMENT_TITLE = /^(?:(?:第[\d一二三四五六七八九十]+[章节单元]|\d+(?:\.\d+)*[.、]?)\s*)?(?:(?:章节|单元|随堂|课堂|课前|课后|期中|期末|阶段|模拟|在线|线上|入学|结课|综合|课程|专项|知识点|本章|本节|小节)\s*)*(?:测验|考试|测试)(?:\s*\d*\s*$|\s*[：:（(【\[])/;
+
+  function isAssessmentTitle(title) {
+    return ASSESSMENT_TITLE.test(title) || /^[【\[](?:考试|测验|测试)[】\]]/.test(title);
+  }
+
+  function hasExcludedResourceAttributes(el) {
+    var type = ['data-resource-type', 'data-content-type', 'data-type', 'type'].some(function (attr) {
+      return SKIPPED_TYPE.test((el.getAttribute(attr) || '').trim());
+    });
+    if (type || ZIP_FILE.test(el.getAttribute('download') || '')) return true;
+    var href = el.getAttribute('href');
+    if (!href || href[0] === '#') return false;
+    try {
+      var url = new URL(href, location.href);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+      var path = decodeURIComponent(url.pathname);
+      return ZIP_FILE.test(path) || ASSESSMENT_ROUTE.test(path) || ['filename', 'fileName', 'name'].some(function (param) {
+        return ZIP_FILE.test(url.searchParams.get(param) || '');
+      });
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isSkippedResource(row) {
+    var title = row.querySelector('.title') || row;
+    if (controlLabels(title).some(function (label) { return ZIP_FILE.test(label) || isAssessmentTitle(label); })) return true;
+    if (hasExcludedResourceAttributes(row) || Array.from(row.querySelectorAll('a[href], [data-resource-type], [data-content-type]'))
+      .some(hasExcludedResourceAttributes)) return true;
+
+    for (var section = row.closest('.collapse-panel'); section; section = section.parentElement && section.parentElement.closest('.collapse-panel')) {
+      var heading = Array.from(section.querySelectorAll('.panel-title')).find(function (el) {
+        return el.closest('.collapse-panel') === section;
+      });
+      if (heading && isAssessmentTitle(textOf(heading))) return true;
+    }
+    return false;
+  }
 
   function findNextControl() {
     var matches = deepQueryAll(ACTION + ',[aria-label],[title],span,div');
@@ -241,6 +283,7 @@
       if (!controlLabels(el).some(function (label) { return NEXT_LABEL.test(label); })) continue;
       var control = el.closest(ACTION) || el;
       if (typeof control.click !== 'function' || !isVisible(control) || isDisabledEl(control)) continue;
+      if (isSkippedResource(control)) continue;
       if (control === el && !el.matches(ACTION) && Array.from(el.children).some(function (child) {
         return controlLabels(child).some(function (label) { return NEXT_LABEL.test(label); });
       })) continue;
@@ -256,6 +299,17 @@
       });
   }
 
+  function nextCatalogResource(current, rows, scope) {
+    var skipped = 0;
+    for (var i = rows.indexOf(current) + 1; i < rows.length; i++) {
+      var row = rows[i];
+      if (scope && (row.closest(CATALOG_SCOPE) || row.parentNode) !== scope) break;
+      if (!isSkippedResource(row)) return { current: current, next: row, skipped: skipped };
+      skipped++;
+    }
+    return { current: current, next: null, skipped: skipped };
+  }
+
   function readCatalog() {
     if (IS_MOOC) {
       var selected = Array.from(document.querySelectorAll(MOOC_ROW + '.active')).filter(isVisible);
@@ -263,7 +317,7 @@
         var currentMoocRow = selected[0];
         // Individual panelList containers are consecutive groups in the course directory.
         var resources = Array.from(currentMoocRow.closest('.draggablebox').querySelectorAll('.panelList > .node'));
-        return { current: currentMoocRow, next: resources[resources.indexOf(currentMoocRow) + 1] || null };
+        return nextCatalogResource(currentMoocRow, resources);
       }
     }
     var rows = deepQueryAll(CATALOG_SELECTOR).filter(function (el) { return isVisible(el) && isCatalogRow(el); });
@@ -273,11 +327,10 @@
     var active = leaves.filter(function (row) {
       return row.matches(CURRENT_SELECTOR) || row.querySelector(CURRENT_SELECTOR);
     });
-    if (active.length !== 1) return { current: null, next: null };
+    if (active.length !== 1) return { current: null, next: null, skipped: 0 };
     var current = active[0];
     var scope = current.closest(CATALOG_SCOPE) || current.parentNode;
-    var next = leaves[leaves.indexOf(current) + 1];
-    return { current: current, next: next && (next.closest(CATALOG_SCOPE) || next.parentNode) === scope ? next : null };
+    return nextCatalogResource(current, leaves, scope);
   }
 
   function lessonContext() {
@@ -287,7 +340,8 @@
     var title = row && textOf(row.querySelector('.title') || row);
     var media = deepQueryAll('iframe[src],video').filter(isVisible);
     var mediaSource = media.length === 1 && (media[0].currentSrc || media[0].src);
-    return { url: location.href, row: row, identity: identity, title: title, next: catalog.next, mediaSource: mediaSource };
+    return { url: location.href, row: row, identity: identity, title: title, next: catalog.next,
+      skipped: catalog.skipped, mediaSource: mediaSource };
   }
 
   function lessonChanged(before, after) {
@@ -307,6 +361,23 @@
 
   var pendingNext = null;
   var lastNavigationAt = 0;
+  var lastExcludedRow = null;
+
+  function skipActiveResource() {
+    if (!CFG.autoNext || !/\/kcnr\/?$/.test(location.pathname)) {
+      lastExcludedRow = null;
+      return;
+    }
+    if (pendingNext) return;
+    var active = Array.from(document.querySelectorAll(MOOC_ROW + '.active')).filter(isVisible);
+    var row = active.length === 1 ? active[0] : null;
+    if (!row || !isSkippedResource(row)) {
+      lastExcludedRow = null;
+    } else if (row !== lastExcludedRow) {
+      lastExcludedRow = row;
+      requestNext('skip', Date.now());
+    }
+  }
 
   function reportCompletion(reason) {
     if (reason !== 'manual' && !CFG.autoNext) return;
@@ -319,14 +390,15 @@
   }
 
   function requestNext(reason, completedAt) {
-    if (reason !== 'manual' && (reason !== 'video' && reason !== 'ppt' || !CFG.autoNext)) return;
+    if (reason !== 'manual' && (!CFG.autoNext || !['video', 'ppt', 'skip'].includes(reason))) return;
     var now = Date.now();
     if (!Number.isFinite(completedAt) || completedAt <= lastNavigationAt || now - completedAt > 4000 || pendingNext) return;
-    pendingNext = { before: lessonContext(), startedAt: now, reason: reason, clickedAt: 0 };
+    pendingNext = { before: lessonContext(), startedAt: now, reason: reason, clickedAt: 0, skipped: 0 };
     state.msg = reason === 'video' ? '视频已播完，正在查找下一项' :
-      reason === 'ppt' ? '已到 PPT 末页，正在查找下一项' : '正在查找下一项';
+      reason === 'ppt' ? '已到 PPT 末页，正在查找下一项' :
+      reason === 'skip' ? '正在跳过当前资源' : '正在查找下一项';
     render();
-    setTimeout(advanceLesson, reason === 'manual' ? 0 : 1500);
+    setTimeout(advanceLesson, reason === 'manual' || reason === 'skip' ? 0 : 1500);
   }
 
   function finishNext(message) {
@@ -342,7 +414,7 @@
     if (lessonChanged(request.before, context)) {
       lastNavigationAt = request.clickedAt || now;
       ppt = null;
-      finishNext('已切换到下一项');
+      finishNext('已切换到下一项' + (request.skipped ? '（已跳过 ' + request.skipped + ' 项）' : ''));
       return;
     }
     if (request.clickedAt) {
@@ -355,12 +427,15 @@
         finishNext('自动下一节已关闭');
         return;
       }
-      if (clickEl(findNextControl() || catalogControl(context.next))) {
+      var skipped = context.skipped + (request.reason === 'skip' ? 1 : 0);
+      var target = context.next ? catalogControl(context.next) : (skipped ? null : findNextControl());
+      if (clickEl(target)) {
         request.clickedAt = now;
+        request.skipped = skipped;
         state.msg = '等待页面切换';
         render();
       } else if (now - request.startedAt >= 7000) {
-        finishNext('未找到可用的下一项，请在课程目录中选择');
+        finishNext(skipped ? '已略过 ' + skipped + ' 项，目录没有可切换的下一项' : '未找到可用的下一项，请在课程目录中选择');
         return;
       }
     }
@@ -563,6 +638,7 @@
   function tick() {
     hookVideos();
     applyRate();
+    if (IS_TOP && IS_MOOC) skipActiveResource();
     if (IS_TOP) render();
   }
 
