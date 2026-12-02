@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "职教网课助手",
+  "version": "1.5.3",
+  "description": "自动播放、倍速、自动下一节、PPT 翻页辅助",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "*://*.icve.com.cn/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.icve.com.cn/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_origin_as_fallback": true
+    }
+  ]
+}
